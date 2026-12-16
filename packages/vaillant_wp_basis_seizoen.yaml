@@ -1,0 +1,123 @@
+# =============================================================================
+# Vaillant WP-kit — basis-setpoint boiler per seizoen (optioneel)
+# =============================================================================
+# DOEL
+#   In de winter een hoger basis-setpoint voor de boiler dan in de zomer.
+#   Leidingwater is in de winter kouder en de zonne-boost helpt dan weinig, dus
+#   38 °C is vaak krap (bij de testinstallatie: na twee avonddouches leeg tot de
+#   volgende middag). In de zomer is 38 genoeg, omdat de zonne-boost de boiler
+#   meestal tot 54 °C opwarmt.
+#
+# HOE
+#   - Helper input_number.vaillant_wp_basis_setpoint = het basis-setpoint.
+#     Schuif je hem met de hand, dan blijft die waarde staan tot de volgende wissel.
+#   - 1 november 00:05 -> winterwaarde, 1 maart 00:05 -> zomerwaarde (ook bij een
+#     HA-start op die dagen).
+#   - Verandert het basis-setpoint, dan gaat het boiler-setpoint direct mee, maar
+#     niet tijdens legionella of vakantie, en niet als er een boost loopt (setpoint
+#     hoger dan het nieuwe basis-setpoint en niet gelijk aan het oude).
+#   - Kies dezelfde helper in de blueprints (zonne-boost en legionella, veld
+#     "Basis-setpoint uit een helper"), dan zetten die ook terug naar deze waarde.
+#
+# INSTALLATIE
+#   1. Zet dit bestand in /config/packages/ (naast vaillant_wp.yaml).
+#   2. PAS AAN (zoeken-en-vervangen in dit bestand):
+#        heating_ebusd_basv3   -> prefix van je regelaar (zoals in vaillant_wp.yaml)
+#      Andere seizoenswaarden? Pas WINTER (48) en ZOMER (38) hieronder aan.
+#   3. Herstart Home Assistant en zet de helper eenmalig op de huidige waarde.
+#
+# KOSTEN (testinstallatie)
+#   48 i.p.v. 38: ±2 kWh warmte extra in de boiler (±1 douche), ±0,7 kWh stroom per
+#   lading extra en ±30 min langer laden in Eco.
+#
+# HISTORIE
+#   2026-11-16: gebouwd op de testinstallatie (winter 42).
+#   2026-12-05: winter 42 -> 48 (42 bleek na lange avonddouches nog krap).
+#   2026-12-16: als package in de kit (v0.4).
+# =============================================================================
+
+input_number:
+  vaillant_wp_basis_setpoint:
+    name: WP basis-setpoint boiler
+    icon: mdi:water-thermometer
+    min: 30
+    max: 55
+    step: 1
+    unit_of_measurement: "°C"
+    mode: slider
+
+automation:
+  - id: vaillant_wp_basis_setpoint_seizoen
+    alias: "Vaillant WP – basis-setpoint boiler winter/zomer"
+    description: >-
+      DOEL: het basis-setpoint van de boiler meebewegen met het seizoen (winter
+      1 nov t/m feb, zomer 1 mrt t/m okt) en het boiler-setpoint meenemen als het
+      basis-setpoint verandert.
+      HOE: zie de kop van packages/vaillant_wp_basis_seizoen.yaml.
+      WAAROM: 38 °C was in de winter krap; in de zomer helpt de zonne-boost.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_basis_seizoen.yaml).
+    mode: queued
+    variables:
+      winter: 48
+      zomer: 38
+    triggers:
+      - trigger: time
+        at: "00:05:00"
+        id: seizoen
+      - trigger: homeassistant
+        event: start
+        id: seizoen
+      - trigger: state
+        entity_id: input_number.vaillant_wp_basis_setpoint
+        not_from: [unknown, unavailable]
+        not_to: [unknown, unavailable]
+        id: basis_gewijzigd
+    actions:
+      - choose:
+          - alias: "1 november: winterwaarde"
+            conditions:
+              - condition: trigger
+                id: seizoen
+              - condition: template
+                value_template: "{{ now().month == 11 and now().day == 1 }}"
+            sequence:
+              - action: input_number.set_value
+                target: {entity_id: input_number.vaillant_wp_basis_setpoint}
+                data: {value: "{{ winter }}"}
+          - alias: "1 maart: zomerwaarde"
+            conditions:
+              - condition: trigger
+                id: seizoen
+              - condition: template
+                value_template: "{{ now().month == 3 and now().day == 1 }}"
+            sequence:
+              - action: input_number.set_value
+                target: {entity_id: input_number.vaillant_wp_basis_setpoint}
+                data: {value: "{{ zomer }}"}
+          - alias: "Basis gewijzigd: boiler-setpoint meenemen"
+            conditions:
+              - condition: trigger
+                id: basis_gewijzigd
+              - condition: state
+                entity_id: input_boolean.vaillant_wp_legionella_actief
+                state: "off"
+              - condition: state
+                entity_id: input_boolean.vaillant_wp_vakantie
+                state: "off"
+              - condition: template
+                value_template: >
+                  {% set sp = states('number.heating_ebusd_basv3_hwctempdesired') | float(0) %}
+                  {% set oud = trigger.from_state.state | float(0) %}
+                  {% set nieuw = trigger.to_state.state | float(0) %}
+                  {{ sp == oud or sp < nieuw }}
+            sequence:
+              - action: number.set_value
+                target: {entity_id: number.heating_ebusd_basv3_hwctempdesired}
+                data: {value: "{{ trigger.to_state.state | int }}"}
+              - action: logbook.log
+                data:
+                  name: Vaillant WP-kit
+                  message: >-
+                    Basis-setpoint {{ trigger.from_state.state | int }} ->
+                    {{ trigger.to_state.state | int }} °C, boiler-setpoint meegenomen
+                  entity_id: number.heating_ebusd_basv3_hwctempdesired

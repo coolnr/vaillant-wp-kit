@@ -1,0 +1,312 @@
+# =============================================================================
+# Vaillant WP-kit — bewaking (optioneel)
+# =============================================================================
+# DOEL
+#   Een seintje als de koppeling met de warmtepomp stil valt of als er iets mis
+#   is met de installatie, voordat je het merkt aan een koud huis of lege boiler.
+#
+#   1. eBUSd stuurt niets meer via MQTT        (bijv. na een HA-update)
+#   2. eBUSd geeft geen antwoord van de WP     (adapter of bus vastgelopen)
+#   3. Buitenvoeler geeft niets meer door      (draadloze voeler, slechte ontvangst)
+#   4. Waterdruk te laag of zakt snel          (lucht of lek)
+#
+# INSTALLATIE
+#   1. Zet dit bestand in /config/packages/ (naast vaillant_wp.yaml).
+#   2. PAS AAN (zoeken-en-vervangen in dit bestand):
+#        heating_ebusd_basv3      -> prefix van je regelaar (zoals in vaillant_wp.yaml)
+#        ebusd_hmu                -> prefix van je buitenunit
+#        ebusd/hmu/               -> MQTT-topic van je buitenunit (meestal goed)
+#   3. Meldingen: standaard verschijnen ze als melding in HA zelf (het belletje).
+#      Wil je ze op je telefoon? Haal in script "vaillant_wp_melding" onderaan de
+#      # weg voor de regel met notify.mobile_app_JOUW_TELEFOON en vul je eigen
+#      notify-dienst in (Ontwikkelhulpmiddelen -> Acties -> zoek "notify.").
+#   4. Optioneel: vul bij de buitenvoeler-melding een tweede buitentemperatuur in
+#      (bijv. van een weerdienst), dan meldt hij ook bij een grote afwijking.
+#   5. Herstart Home Assistant.
+#
+# GETEST MET
+#   aroTHERM plus VWL 75/6 + VWZ AI + sensoCOMFORT VRC 720f (BASV3), ebusd MQTT.
+#   Drempels getoetst op 1,5 maand historie van de testinstallatie: 0 valse
+#   meldingen bij ebusd-antwoord en waterdruk.
+#
+# HISTORIE
+#   2026-12-16: eerste versie (v0.4), afgeleid van de productie-setup
+#               (meldingen gebouwd tussen 7-10 en 2-12-2026).
+# =============================================================================
+
+input_datetime:
+  vaillant_wp_ebusd_laatste_antwoord:
+    name: WP ebusd laatste antwoord
+    has_date: true
+    has_time: true
+    icon: mdi:lan-check
+
+sensor:
+  # Hoogste waterdruk in de laatste 24 uur. Samen met de druk nu geeft dit
+  # hoeveel de druk in een dag is gezakt.
+  - platform: statistics
+    name: WP waterdruk max 24u
+    unique_id: vaillant_wp_waterdruk_max_24u
+    entity_id: sensor.ebusd_hmu_flowpressure
+    state_characteristic: value_max
+    max_age: {hours: 24}
+    sampling_size: 20000
+    keep_last_sample: true
+    precision: 2
+
+template:
+  - sensor:
+      - name: WP drukval 24u
+        unique_id: vaillant_wp_drukval_24u
+        unit_of_measurement: bar
+        state_class: measurement
+        icon: mdi:gauge-low
+        availability: >
+          {{ has_value('sensor.wp_waterdruk_max_24u')
+             and has_value('sensor.ebusd_hmu_flowpressure') }}
+        state: >
+          {{ (states('sensor.wp_waterdruk_max_24u') | float
+              - states('sensor.ebusd_hmu_flowpressure') | float) | round(2) }}
+
+script:
+  # Eén plek voor alle meldingen van de kit. Pas hier aan waar ze naartoe gaan.
+  vaillant_wp_melding:
+    alias: "Vaillant WP – melding versturen"
+    description: >-
+      Stuurt een melding van de Vaillant WP-kit. Standaard als melding in HA zelf.
+      Voor je telefoon: haal de # weg bij notify.mobile_app_JOUW_TELEFOON en vul
+      je eigen notify-dienst in.
+    mode: queued
+    fields:
+      titel:
+        description: Titel van de melding
+        example: WP waterdruk
+      bericht:
+        description: Tekst van de melding
+        example: Waterdruk is al een uur 1,1 bar.
+    sequence:
+      - action: persistent_notification.create
+        data:
+          title: "{{ titel }}"
+          message: "{{ bericht }}"
+      # - action: notify.mobile_app_JOUW_TELEFOON
+      #   continue_on_error: true
+      #   data:
+      #     title: "{{ titel }}"
+      #     message: "{{ bericht }}"
+
+automation:
+  # ---------------------------------------------------------------------------
+  # 1. eBUSd stuurt niets meer via MQTT
+  # ---------------------------------------------------------------------------
+  - id: vaillant_wp_ebusd_mqtt_stil_melding
+    alias: "Vaillant WP – eBUSd MQTT stil (melding)"
+    description: >-
+      DOEL: een seintje als eBUSd niets meer via MQTT doorgeeft. Dan krijgt HA geen
+      verse WP-waarden meer en sturen de automations op oude waarden.
+      HOE: sensor.ebusd_global_uptime wordt normaal elke ~16 s ververst. Staat hij
+      10 min stil (of onbeschikbaar), dan een melding. Komt er binnen 24 uur weer een
+      waarde, dan volgt "weer terug".
+      WAAROM: na een HA-update verloor eBUSd een keer zijn MQTT-verbinding
+      (Supervisor: "MQTT service not enabled"); dat viel pas uren later op. De
+      uptime staat nooit langer dan ±18 s stil; de energie-integraal kan wel een uur
+      gelijk blijven en is daarom ongeschikt.
+      BEPERKING: een HA-herstart zet de telling opnieuw. Ziet alleen of eBUSd naar
+      MQTT publiceert, niet of de adapter de bus leest (daarvoor melding 2).
+      OPLOSSING: Mosquitto herstarten, na ~10 s de eBUSd-app. In het eBUSd-log moet
+      "mqtt notice: connection established" staan. HA herstarten helpt niet.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_bewaking.yaml).
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.ebusd_global_uptime
+        to: null
+        for: {minutes: 10}
+    actions:
+      - variables:
+          sinds: "{{ as_local(states.sensor.ebusd_global_uptime.last_updated).strftime('%H:%M') }}"
+      - action: script.vaillant_wp_melding
+        data:
+          titel: eBUSd MQTT stil
+          bericht: >-
+            eBUSd geeft sinds {{ sinds }} niets meer door via MQTT. De WP-waarden in
+            HA staan stil. Oplossing: Mosquitto herstarten, daarna de eBUSd-app.
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: sensor.ebusd_global_uptime
+            to: null
+        timeout: {hours: 24}
+        continue_on_timeout: false
+      - action: script.vaillant_wp_melding
+        data:
+          titel: eBUSd MQTT weer terug
+          bericht: "eBUSd geeft weer waarden door via MQTT (stil sinds {{ sinds }})."
+
+  # ---------------------------------------------------------------------------
+  # 2. eBUSd geeft geen antwoord van de warmtepomp
+  # ---------------------------------------------------------------------------
+  # Een MQTT-sensor in HA verandert alleen als de waarde verandert. Een stabiele
+  # waarde lijkt daardoor "oud" terwijl ebusd gewoon antwoordt. Daarom vraagt deze
+  # automation elke minuut de statuscode op en zet bij elk antwoord (ook als de
+  # waarde gelijk is) de helper op nu.
+  - id: vaillant_wp_ebusd_antwoord_bijhouden
+    alias: "Vaillant WP – ebusd-antwoord bijhouden"
+    description: >-
+      DOEL: bijhouden wanneer ebusd voor het laatst echt een waarde van de WP
+      publiceerde (input_datetime.vaillant_wp_ebusd_laatste_antwoord).
+      HOE: elke minuut ebusd/hmu/RunDataStatuscode/get; een MQTT-trigger op het
+      antwoord-topic zet de helper op nu. Een MQTT-trigger vuurt bij elk bericht,
+      ook als de waarde gelijk blijft.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_bewaking.yaml).
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+        id: opvragen
+      - trigger: mqtt
+        topic: "ebusd/hmu/RunDataStatuscode"
+        id: antwoord
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: opvragen
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "ebusd/hmu/RunDataStatuscode/get"
+                  payload: ""
+        default:
+          - action: input_datetime.set_datetime
+            target: {entity_id: input_datetime.vaillant_wp_ebusd_laatste_antwoord}
+            data:
+              timestamp: "{{ now().timestamp() }}"
+
+  - id: vaillant_wp_ebusd_geen_antwoord_melding
+    alias: "Vaillant WP – ebusd geen antwoord (melding)"
+    description: >-
+      DOEL: een seintje als ebusd 10 minuten geen enkele waarde van de WP heeft
+      gepubliceerd, zodat een vastgelopen adapter of bus niet ongemerkt blijft.
+      HOE: de helper uit "ebusd-antwoord bijhouden" verandert 10 min niet. Vuurt
+      één keer per storing.
+      TOETS: op de testinstallatie was het grootste gat in 1 dag 3 min, dus 10 min
+      gaf 0 valse meldingen.
+      ACTIE: ebusd-log bekijken, eBUS-adapter (lampjes, wifi) controleren, ebusd
+      herstarten. "ERR: no signal" in het log = WP of regelaar heeft geen stroom.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_bewaking.yaml).
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_datetime.vaillant_wp_ebusd_laatste_antwoord
+        for: {minutes: 10}
+    actions:
+      - action: script.vaillant_wp_melding
+        data:
+          titel: WP ebusd geen antwoord
+          bericht: >-
+            ebusd geeft al 10 minuten geen antwoord van de warmtepomp (laatste:
+            {{ states('input_datetime.vaillant_wp_ebusd_laatste_antwoord') }}).
+            Kijk naar het ebusd-log en de eBUS-adapter.
+
+  # ---------------------------------------------------------------------------
+  # 3. Buitenvoeler geeft niets meer door
+  # ---------------------------------------------------------------------------
+  - id: vaillant_wp_buitenvoeler_stil_melding
+    alias: "Vaillant WP – buitenvoeler stil (melding)"
+    description: >-
+      DOEL: een seintje als de (draadloze) buitenvoeler niets meer doorgeeft. De
+      Vaillant rekent dan met een oude buitentemperatuur, dus stooklijn en
+      zomergrens kloppen niet meer.
+      HOE: de waarde die de voeler op de eBUS zet (sensor.ebusd_broadcast_outsidetemp)
+      3 uur niet veranderd, of minstens 1 uur niet veranderd én 3 °C of meer verschil
+      met een tweede buitentemperatuur (optioneel, zie PAS AAN). Daarna "weer terug"
+      bij de eerste nieuwe waarde (binnen 24 uur).
+      WAAROM 3 UUR: de voeler zendt in stapjes van ~0,15 °C en ebusd stuurt alleen
+      veranderingen door. Bij stabiel weer blijft de waarde 2 uur of langer gelijk
+      terwijl alles werkt (met 2 uur kwamen er valse meldingen).
+      PAS AAN (optioneel): sensor.JOUW_REFERENTIE_BUITENTEMP -> een tweede
+      buitentemperatuur, bijv. van een weerdienst. Laat je hem staan, dan werkt
+      alleen de 3-uursregel.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_bewaking.yaml).
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.ebusd_broadcast_outsidetemp
+        to: null
+        for: {hours: 3}
+      - trigger: template
+        value_template: >
+          {% set v = states('sensor.ebusd_broadcast_outsidetemp') %}
+          {% set r = states('sensor.JOUW_REFERENTIE_BUITENTEMP') %}
+          {{ is_number(v) and is_number(r)
+             and (now() - states.sensor.ebusd_broadcast_outsidetemp.last_changed).total_seconds() >= 3600
+             and (v | float - r | float) | abs >= 3 }}
+    actions:
+      - variables:
+          laatste: "{{ states('sensor.ebusd_broadcast_outsidetemp') }}"
+          sinds: "{{ as_local(states.sensor.ebusd_broadcast_outsidetemp.last_changed).strftime('%H:%M') }}"
+      - action: script.vaillant_wp_melding
+        data:
+          titel: Buitenvoeler Vaillant stil
+          bericht: >-
+            Geen nieuwe buitentemperatuur sinds {{ sinds }} (laatste waarde
+            {{ laatste }} °C). De Vaillant rekent met een verouderde waarde. Check de
+            voeler en de ontvangststerkte op de sensoCOMFORT.
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: sensor.ebusd_broadcast_outsidetemp
+            to: null
+        timeout: {hours: 24}
+        continue_on_timeout: false
+      - action: script.vaillant_wp_melding
+        data:
+          titel: Buitenvoeler Vaillant weer terug
+          bericht: >-
+            De buitenvoeler geeft weer waarden door:
+            {{ states('sensor.ebusd_broadcast_outsidetemp') }} °C (stil sinds {{ sinds }}).
+
+  # ---------------------------------------------------------------------------
+  # 4. Waterdruk te laag of zakt
+  # ---------------------------------------------------------------------------
+  - id: vaillant_wp_waterdruk_melding
+    alias: "Vaillant WP – waterdruk (melding)"
+    description: >-
+      DOEL: een seintje als de waterdruk te laag wordt of in korte tijd zakt, zodat
+      lucht, een lek of bijvullen niet ongemerkt blijft.
+      HOE: sensor.ebusd_hmu_flowpressure (stappen van ±0,1 bar).
+      "laag": 1 uur onder 1,15 bar. "zakt": sensor.wp_drukval_24u (hoogste druk
+      laatste 24 u min de druk nu) 1 uur boven 0,25 bar, dus 3 stappen gezakt.
+      Max. 1 melding per 12 uur. Onbekend (WP zonder stroom) telt niet.
+      WAAROM: op de testinstallatie zakte de druk in 6 weken ongemerkt van 1,45 naar
+      1,20 bar. Eén stap schommelen (0,1 bar) is normaal en geeft geen melding.
+      TOETS: 45 dagen historie: "laag" 0x, "zakt" 1x (terecht).
+      LET OP: de druk ververst via ebusd maar een paar keer per dag. Wil je hem
+      vaker, vraag hem dan op met MQTT ebusd/hmu/FlowPressure/get.
+      ACTIE: manometer aflezen, op natte plekken kijken, bijvullen tot ±1,5 bar (koud).
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_bewaking.yaml).
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.ebusd_hmu_flowpressure
+        below: 1.15
+        for: {hours: 1}
+        id: laag
+      - trigger: numeric_state
+        entity_id: sensor.wp_drukval_24u
+        above: 0.25
+        for: {hours: 1}
+        id: zakt
+    actions:
+      - variables:
+          druk: "{{ states('sensor.ebusd_hmu_flowpressure') }}"
+          max24: "{{ states('sensor.wp_waterdruk_max_24u') }}"
+      - action: script.vaillant_wp_melding
+        data:
+          titel: WP waterdruk
+          bericht: >-
+            {% if trigger.id == 'laag' %}Waterdruk CV is al een uur {{ druk }} bar
+            (onder 1,15). Kijk de manometer na en vul bij tot ±1,5 bar.{% else %}Waterdruk
+            CV is gezakt van {{ max24 }} naar {{ druk }} bar in 24 uur. Kijk rond de
+            verdeler en de warmtepomp op lekkage.{% endif %}
+      - delay: {hours: 12}

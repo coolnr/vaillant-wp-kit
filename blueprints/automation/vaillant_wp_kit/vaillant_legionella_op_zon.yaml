@@ -114,6 +114,17 @@ blueprint:
           default: 38
           selector:
             number: {min: 30, max: 55, step: 1, unit_of_measurement: "°C"}
+        base_setpoint_helper:
+          name: Basis-setpoint uit een helper (optioneel)
+          description: >-
+            Kies hier een input_number (bijv. input_number.vaillant_wp_basis_setpoint uit het
+            package vaillant_wp_basis_seizoen.yaml) als het basis-setpoint per seizoen verschilt.
+            Leeg = de vaste waarde hierboven.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
         vacation_setpoint:
           name: Terug naar in vakantiemodus (°C)
           default: 35
@@ -180,7 +191,9 @@ variables:
   laadtijd: !input laadtijd_vandaag
   laatste_legionella: !input laatste_legionella
   vakantie: !input vakantie
-  base: !input base_setpoint
+  base_vast: !input base_setpoint
+  base_helper: !input base_setpoint_helper
+  base: "{{ states(base_helper) | float(base_vast) if base_helper else base_vast }}"
   vac: !input vacation_setpoint
   min_days: !input min_days
   max_days: !input max_days

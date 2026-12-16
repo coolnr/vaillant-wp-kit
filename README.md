@@ -2,7 +2,7 @@
 
 **Laat je Vaillant-warmtepomp slimmer omgaan met je eigen zonnestroom, zonder hem onnodig vaak aan en uit te laten springen.**
 
-*Versie 0.3 (12 oktober 2026). Afgeleid van een installatie die sinds mei 2026 dagelijks draait.*
+*Versie 0.4 (16 december 2026). Afgeleid van een installatie die sinds mei 2026 dagelijks draait.*
 
 ---
 
@@ -16,6 +16,9 @@ Heb je zonnepanelen en een Vaillant-warmtepomp? Dan lever je overdag vaak stroom
 | **Legionella op zon** | De boiler moet ongeveer eens per week naar 60 °C tegen legionella. De kit doet dat op een zonnige middag in plaats van op een vast moment. |
 | **Vloer als buffer** | Bij overschot wordt de vloerverwarming iets warmer gestookt. De vloer houdt die warmte vast, zodat de warmtepomp 's avonds minder hoeft. |
 | **Thermostaatknoppen** (optioneel) | Een gewone thermostaatklok in Home Assistant voor de vloer en de boiler. |
+| **Bewaking** (optioneel, nieuw) | Een seintje als ebusd stil valt, de buitenvoeler niets meer doorgeeft of de waterdruk zakt. |
+| **Boiler winter/zomer** (optioneel, nieuw) | In de winter een hoger basis-setpoint voor de boiler (bijv. 48 °C), in de zomer 38 °C. |
+| **Boiler-laadmodus** (optioneel, gevorderd) | Eco / Normaal / Balans van de binnenunit instellen vanuit Home Assistant. |
 
 **Waarom "zo min mogelijk aan en uit"?** Elke keer dat de compressor start, kost dat extra slijtage en rendement. Eenvoudige zonnesturingen zetten de warmtepomp vaak aan en uit zodra er een wolk voorbij komt. Deze kit houdt daar rekening mee: een run die loopt, maakt hij af.
 
@@ -69,7 +72,7 @@ Heb je zonnepanelen en een Vaillant-warmtepomp? Dan lever je overdag vaak stroom
 
 - **Een Vaillant-warmtepomp met eBUS**, zoals een aroTHERM (plus), met een sensoCOMFORT-regelaar (VRC 720). Getest op de [opstelling hieronder](#mijn-testinstallatie).
 - **Een eBUS-adapter**, bijv. van [ebusd.eu](https://adapter.ebusd.eu), aangesloten op de eBUS van je installatie. Twijfel je over het aansluiten? Vraag het je installateur.
-- **Home Assistant** (OS of Supervised, voor de apps). Minimaal versie 2024.10; getest op 2026.9.
+- **Home Assistant** (OS of Supervised, voor de apps). Minimaal versie 2024.10; getest op 2026.11.
 - **Een sensor voor je netvermogen in watt**: positief bij afname, negatief bij teruglevering. Bijvoorbeeld van je P1-meter of EVCC. Controle: als je zonnepanelen veel opbrengen, moet de waarde negatief zijn.
 - **Toegang tot je configuratiebestanden**, bijv. met de app **File editor** of **Studio Code Server**.
 
@@ -103,6 +106,7 @@ Proefdraaien gebruikt dezelfde bestanden en stappen als een gewone installatie; 
    | `--scanconfig` | | Herkent zelf welke Vaillant-onderdelen op de bus zitten |
    | `--configpath=` | `https://ebus.github.io/next/` | Nieuwste definities; nodig voor recente regelaars zoals de VRC 720f |
    | `--mqttvar=` | `filter-direction=r\|u\|^w,filter-name=` | **Belangrijk:** zonder deze regel krijg je alleen *meetwaarden* en geen *instelbare* entities (setpoints, modi). Dan kan de kit niets sturen |
+   | `--enabledefine` (optioneel) | | Alleen nodig voor het package boiler-laadmodus: ebusd mag dan zelf registers leren |
 
 4. **Start** de app en wacht 5 tot 10 minuten. Daarna verschijnen de ebusd-entities (*Instellingen → Apparaten & diensten → MQTT*).
 
@@ -139,6 +143,14 @@ Ga naar *Ontwikkelhulpmiddelen → Statussen* en zoek op **`hwctempdesired`**. J
 4. Zoek bij *Statussen* op `wp_`. Sensoren als `sensor.wp_boiler_temperatuur` en `sensor.wp_netvermogen_excl_warmtepomp` moeten een waarde hebben.
 
 *Optioneel – thermostaatknoppen:* wil je een ronde thermostaatklok voor de vloer en de boiler? Plaats dan ook [`packages/vaillant_wp_thermostaat.yaml`](https://raw.githubusercontent.com/coolnr/vaillant-wp-kit/main/packages/vaillant_wp_thermostaat.yaml) op dezelfde manier. Pas daarin dezelfde prefix aan, plus `ebusd/basv3/` als je regelaar anders heet. **Niet doen als je al eigen thermostaat-entities voor je Vaillant hebt.**
+
+*Optioneel – meer packages* (op dezelfde manier plaatsen; wat je moet aanpassen staat bovenin elk bestand):
+
+| Package | Wat het doet | Aanrader? |
+|---|---|---|
+| [`vaillant_wp_bewaking.yaml`](https://raw.githubusercontent.com/coolnr/vaillant-wp-kit/main/packages/vaillant_wp_bewaking.yaml) | Vier meldingen: ebusd MQTT stil, ebusd geen antwoord, buitenvoeler stil, waterdruk laag of zakt. Standaard als melding in HA; voor je telefoon pas je één regel aan | **Ja**, voor iedereen |
+| [`vaillant_wp_basis_seizoen.yaml`](https://raw.githubusercontent.com/coolnr/vaillant-wp-kit/main/packages/vaillant_wp_basis_seizoen.yaml) | Basis-setpoint boiler 48 °C in de winter, 38 °C in de zomer. Kies de helper daarna ook in de blueprints (veld *Basis-setpoint uit een helper*) | Als je boiler in de winter krap is |
+| [`vaillant_wp_boiler_laadmodus.yaml`](https://raw.githubusercontent.com/coolnr/vaillant-wp-kit/main/packages/vaillant_wp_boiler_laadmodus.yaml) | Boiler-laadmodus (Eco / Normaal / Balans) lezen en instellen. Vraagt `--enabledefine` in de eBUSd-app | Gevorderd; getest op één softwareversie |
 
 ### 4. Blueprints importeren
 
@@ -198,6 +210,9 @@ Een dashboard zit nog niet in de kit; dat volgt.
 | `wp_*`-sensoren staan op "niet beschikbaar" | De prefix of de netvermogen-sensor in `vaillant_wp.yaml` klopt niet. Controleer [stap 2 en 3](#2-je-eigen-namen-opzoeken). |
 | Configuratie controleren geeft een fout bij `packages` | Waarschijnlijk staat er twee keer `homeassistant:` in `configuration.yaml`. Voeg ze samen. |
 | Thermostaatklok staat op "onbekend" | Normaal na een herstart; de kit vraagt de waarden binnen een minuut opnieuw op. Blijft het zo, controleer dan of ebusd draait. |
+| Na een herstart van ebusd staan veel waarden op "onbekend" | Normaal. Ze komen één voor één terug; sommige waarden vraagt ebusd maar ±1× per 30 min op. |
+| eBUSd-log: "MQTT service not available via Supervisor" of "Service not enabled" | Kan na een HA-update gebeuren. Herstart Mosquitto, wacht ±10 s en herstart dan de eBUSd-app. In het log moet "mqtt notice: connection established" verschijnen. HA herstarten helpt niet. |
+| eBUSd-log: "signal lost" of "ERR: no signal" | De warmtepomp of regelaar heeft geen stroom, of de adapter is los. Komt vanzelf terug zodra de stroom er weer op staat. Controleer daarna het boiler-setpoint. |
 | Statuscode loopt minuten achter | De automation "Vaillant WP – statuscode poll-prioriteit" uit het package draait niet, of de MQTT-topic klopt niet (`ebusd/hmu/RunDataStatuscode/get`). Werkt het nog niet goed genoeg, verlaag dan de poll-interval van ebusd (`--pollinterval`). |
 | De kit boost nooit | Controleer: het netvermogen is negatief bij zon, het boostvenster valt samen met het warmwater-tijdvenster, en de boiler zit laag genoeg (onder boost − hysterese − 1 °C). De trace laat zien welke voorwaarde faalde. |
 | Vreemd gedrag of extra starts | Draaien er nog andere automations die dezelfde instellingen sturen? Zet die uit, of begin met [proefdraaien](TESTEN.md). |
@@ -227,9 +242,9 @@ De kit is ontwikkeld en getest op deze installatie. Lijkt de jouwe erop, dan is 
 | Warm water | **uniSTOR plus 300 liter** boiler (VIH RW 300) |
 | Buffervat | 50 liter |
 | Afgifte | vloerverwarming, één zone (Z1); koelen mogelijk |
-| Verdeling | buffervat parallel (4 aansluitingen), verdeler met eigen pomp; per kamer een zonethermostaat die een stelmotor (NC) op de verdeler stuurt |
+| Verdeling | buffervat parallel (4 aansluitingen), bufferpomp op constante druk, kunststof verdeler zonder eigen pomp (sinds 30 nov 2026, 12 groepen met flowmeters); per kamer een zonethermostaat die een stelmotor (NC) op de verdeler stuurt |
 | Koppeling met HA | ebusd 26.1 via **MQTT**, instellingen zoals in [Stap A](#stap-a--ebus-koppeling-ebusd) |
-| Home Assistant | 2026.9 |
+| Home Assistant | 2026.11.2 |
 | Zonnepanelen / netmeting | ca. 8 kWp, netvermogen via EVCC/P1-meter |
 
 ### Instellingen van de warmtepomp
@@ -239,14 +254,16 @@ De kit verandert in de regelaar alleen tijdelijk de boiler-setpoint, "1x laden" 
 | Wat | Instelling | ebusd-naam |
 |---|---|---|
 | **Zone 1 – modus** | manueel (constante temperatuur, geen tijdprogramma) | `Z1OpMode` |
-| Zone 1 – temperatuur | 21 °C | `Z1ManualTemp` |
-| Stooklijn | 0,25 (zelflerend uit) | `Hc1HeatCurve`, `AdaptHeatCurve` |
+| Zone 1 – temperatuur | 20,5 °C | `Z1ManualTemp` |
+| Stooklijn | 0,40 (zelflerend uit) | `Hc1HeatCurve`, `AdaptHeatCurve` |
 | Aanvoertemperatuur verwarmen | min 17 °C, max 45 °C | `Hc1HeatingFlowTempMin/Max` |
-| Zomergrens (verwarmen uit boven) | 15 °C buiten (gemiddeld) | `Hc1SummerTempLimit` |
+| Zomergrens (verwarmen uit boven) | 17 °C buiten (gemiddeld) | `Hc1SummerTempLimit` |
 | Ruimtetemperatuur-invloed | **active** (was expanded, zie hieronder) | `Hc1RoomTempModulation` |
 | **Warm water – modus** | auto, met tijdvenster **13:00–17:00** | `HwcOpMode` |
-| Warm water – basis-setpoint | **38 °C** (de kit boost tijdelijk naar 54–60 °C) | `HwcTempDesired` |
+| Warm water – basis-setpoint | **48 °C nov–feb / 38 °C mrt–okt** (de kit boost tijdelijk naar 54–60 °C) | `HwcTempDesired` |
 | Laadhysterese | 6 K (laadt pas onder 32 °C bij setpoint 38) | `CylinderChargeHyst` |
+| Max. laadtijd boiler | **Uit** (lading loopt door tot het setpoint, geen tweede start) | `MaxCylinderChargeTime` (Uit = 15) |
+| Boiler-laadmodus | **Eco** | `HwcMode` (eigen definitie, zie package) |
 | Legionella van Vaillant | **uit**: de kit regelt dit op zon | `HwcLegionellaDay` |
 | Compressor-hysterese verwarmen | 10 K (installateursmenu, niet via eBUS) | – |
 | Energie-integraal start | −100 °min (installateursmenu, niet via eBUS) | – |
@@ -265,7 +282,7 @@ Deze instelling bepaalt hoe de kamertemperatuur bij de sensoCOMFORT de verwarmin
 
 Met *active* draait de warmtepomp 's middags vaker voor de vloer. De blueprints houden daar rekening mee: een zonnerun voor de boiler mag ook starten als de warmtepomp voor de verwarming draait. De Vaillant schakelt dan door naar warm water (voorrang), meestal zonder extra compressorstart. De vloerbuffer werkt met *active* ook beter, omdat de verwarming niet meer helemaal uitgaat.
 
-**Zonethermostaten per kamer:** sluiten er veel groepen tegelijk, dan kan de warmtepomp zijn warmte minder kwijt en worden de runs korter. Laat bij voorkeur een paar groepen altijd open (bij de testinstallatie: badkamer).
+**Zonethermostaten per kamer:** sluiten er veel groepen tegelijk, dan kan de warmtepomp zijn warmte minder kwijt en worden de runs korter. Laat bij voorkeur een paar groepen altijd open (bij de testinstallatie: badkamer). Wat bij de testinstallatie het beste werkte: **de flowmeters op de verdeler bepalen de verdeling** (warme kamers minder flow), de stooklijn volgt de lastigste kamer, en de thermostaten zijn alleen nog een rem voor kamers die te warm worden. Zie [INSTELLINGEN.md](INSTELLINGEN.md#wat-we-geleerd-hebben).
 
 **Waar stel je dit in?** Het zijn instellingen in de regelaar zelf. Je kunt ze wijzigen op de sensoCOMFORT (een deel alleen in het installateursmenu), een deel in de myVAILLANT-app, of via de ebusd-entities in Home Assistant. Het blijft dezelfde instelling; de laatste wijziging geldt.
 
@@ -282,6 +299,9 @@ Met *active* draait de warmtepomp 's middags vaker voor de vloer. De blueprints 
 | Basispackage | `packages/vaillant_wp.yaml` | Genormaliseerde `wp_*`-sensoren bovenop ebusd, helpers, en een automation die de statuscode poll-prioriteit 1 geeft (`?1` op de `/get`-topic) |
 | Thermostaat (optioneel) | `packages/vaillant_wp_thermostaat.yaml` | 2 MQTT-climate-entities, 2 bridge-automations (verwarmen/koelen als 2 Vaillant-circuits), 1 automation die na een herstart de waarden opvraagt (`/get`-topics) |
 | Proefdraaien (optioneel) | `packages/vaillant_wp_proefdraaien.yaml` | TEST-helpers (`input_number`/`input_select`) als veilig doel |
+| Bewaking (optioneel) | `packages/vaillant_wp_bewaking.yaml` | Script `vaillant_wp_melding` (één plek voor alle meldingen), 5 automations, helper laatste ebusd-antwoord, statistiek waterdruk max 24u en `sensor.wp_drukval_24u` |
+| Basis-setpoint per seizoen (optioneel) | `packages/vaillant_wp_basis_seizoen.yaml` | `input_number.vaillant_wp_basis_setpoint` + automation (1 nov / 1 mrt, boiler-setpoint meenemen) |
+| Boiler-laadmodus (optioneel) | `packages/vaillant_wp_boiler_laadmodus.yaml` | `shell_command` met 2 ebusd-definities, `input_select.vaillant_wp_boiler_laadmodus`, 2 automations |
 | Instellingen testinstallatie | `INSTELLINGEN.md` | Alle Vaillant-instellingen, per niveau (eBUS, myVAILLANT, installateur, hydrauliek) |
 | Blueprints | `blueprints/automation/vaillant_wp_kit/` | Zonne-boost, legionella, vloerbuffer. De beslisregels staan in de beschrijving van elke blueprint |
 
@@ -314,7 +334,7 @@ Met *active* draait de warmtepomp 's middags vaker voor de vloer. De blueprints 
 
 - Deze kit **schrijft** via eBUS naar je regelaar (setpoints, speciale functie). Overleg bij twijfel met je installateur.
 - Andere regelaars of firmware kunnen andere entities of opties hebben. Controleer eerst of alles uit het package een waarde geeft.
-- Gebruik je de zonne-boost twee keer (bijv. 54 en 58 °C)? Zet dan bij beide automations dezelfde basis-setpoint.
+- Gebruik je de zonne-boost twee keer (bijv. 54 en 58 °C)? Zet dan bij beide automations dezelfde basis-setpoint, of kies bij allebei de helper uit `vaillant_wp_basis_seizoen.yaml`.
 
 ## Licentie
 
@@ -322,6 +342,13 @@ MIT, zie [LICENSE](LICENSE). Gebruik op eigen risico. Niet gelieerd aan Vaillant
 
 ## Wijzigingen
 
+- **0.4 (16 dec 2026):**
+  - Nieuw package **bewaking**: meldingen bij ebusd MQTT stil, ebusd geen antwoord, buitenvoeler stil en waterdruk laag/zakt. Drempels getoetst op 1,5 maand historie.
+  - Nieuw package **basis-setpoint per seizoen** (48 °C winter / 38 °C zomer), met meenemen van het boiler-setpoint.
+  - Nieuw package **boiler-laadmodus** (Eco / Normaal / Balans) via een eigen ebusd-definitie.
+  - Blueprints zonne-boost en legionella: optioneel veld *Basis-setpoint uit een helper*. Bestaande automations blijven werken zoals ze waren.
+  - [INSTELLINGEN.md](INSTELLINGEN.md) bijgewerkt naar december (stooklijn 0,40, zone 20,5, max. laadtijd Uit, laadmodus Eco, nieuwe verdeler) met een nieuwe sectie *Wat we geleerd hebben*.
+  - README: `--enabledefine` in Stap A, drie nieuwe regels bij Problemen oplossen, testinstallatie bijgewerkt.
 - **23 okt 2026 (documentatie):** nieuw [INSTELLINGEN.md](INSTELLINGEN.md), met verwijzing in de intro en de inhoudsopgave, met alle instellingen van de testinstallatie, ingedeeld naar eBUS, myVAILLANT, installateursmenu en hydrauliek. Instellingentabel in de README bijgewerkt (stooklijn 0,25, zomergrens 15 °C, zelflerend uit).
 - **0.3 (12 okt 2026):**
   - Zonne-boost en legionella: een nieuwe run mag ook starten als de WP voor de verwarming draait. Terugzetten kijkt naar de boilerlading in plaats van alleen het WP-vermogen, met een extra trigger als de lading klaar is. Statuscodes zijn nu instelbare inputs.
