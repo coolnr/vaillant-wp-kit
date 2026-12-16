@@ -1,0 +1,166 @@
+# =============================================================================
+# Vaillant WP-kit — boiler-laadmodus via eBUS (optioneel, voor gevorderden)
+# =============================================================================
+# DOEL
+#   De boiler-laadmodus van de binnenunit (Eco / Normaal / Balans) lezen en
+#   instellen vanuit Home Assistant. Normaal kan dat alleen op het display van de
+#   binnenunit (VWZ AI).
+#     Normaal = laden op vol toerental (bij een 7 kW-unit ±3,2 kW)
+#     Balans  = eerst vol, vanaf een retour van ±45 °C langzaam
+#     Eco     = de hele lading langzaam (±1,2–2 kW): past beter bij winterzon,
+#               duurt ±30 % langer
+#
+# HOE
+#   Het register zit niet in de officiële ebusd-config. ebusd kan het wel leren
+#   met runtime-definities ("define"), maar vergeet die bij elke herstart. Deze
+#   package stuurt ze daarom opnieuw na elke (her)start van ebusd en elk half uur.
+#     Lezen:     B51A 05 FF 34 44  -> antwoord ff 02 00 + waarde (2 bytes)
+#     Schrijven: B51A 06 02 34 44 + waarde (master-veld)
+#     Waarde:    0 = eco, 1 = normal, 2 = balance
+#   Het schrijfformaat is afgekeken van het telegram dat de binnenunit zelf stuurt
+#   als je de stand op het display wijzigt (zie het ebusd-log: "received unknown
+#   MS cmd"). Op de plek van FF zet de binnenunit een volgnummer; met FF weigert
+#   hij het schrijven.
+#
+# VOORWAARDEN
+#   - In de eBUSd-app staat de optie --enabledefine aan (tabblad Configuratie).
+#   - De --mqttvar-regel uit de README (Stap A), anders krijg je geen select.
+#   - Getest op HMU-software SW0905 (aroTHERM plus VWL 75/6 + VWZ AI). Andere
+#     software kan een ander register hebben. Test eerst met de hand:
+#       eBUSd-terminal (zijbalk) -> ebusctl read -f -c hmu HwcMode
+#
+# INSTALLATIE
+#   1. Zet dit bestand in /config/packages/.
+#   2. PAS AAN (zoeken-en-vervangen in dit bestand):
+#        JOUW_EBUSD_HOST   -> hostname van de eBUSd-app. Bij de app van
+#                             LukasGrebe staat die op de info-pagina van de app
+#                             (iets als xxxxxxxx-ebusd).
+#        ebusd_hmu         -> prefix van je buitenunit. Bij de testinstallatie
+#                             heet de select select.heating_ebusd_hmu_hwcmode.
+#        ebusd/hmu/        -> MQTT-topic van je buitenunit (meestal goed)
+#   3. Herstart Home Assistant. Na ±1 minuut verschijnt select.ebusd_hmu_hwcmode
+#      (door ebusd gemaakt) en volgt de keuzelijst "WP boiler laadmodus".
+#
+# TERUGDRAAIEN
+#   Dit bestand verwijderen, --enabledefine uit de app-opties halen, herstarten.
+#   De laadmodus blijft staan op de laatst gekozen stand.
+#
+# HISTORIE
+#   2026-12-06: gebouwd en getest op de testinstallatie (alle drie de standen).
+#   2026-12-09: ebusd maakt van lezen + schrijven een select (geen sensor).
+#   2026-12-16: als package in de kit (v0.4).
+# =============================================================================
+
+shell_command:
+  # ebusd verwerkt maar één opdracht per TCP-verbinding: daarom per definitie een
+  # eigen echo | nc. "ERR: duplicate entry" = al gedefinieerd (onschuldig).
+  vaillant_wp_ebusd_definities_laadmodus: >-
+    echo 'define "r,hmu,HwcMode,Boiler laadmodus,,08,B51A,05FF3444,ign,s,IGN:3,,,,mode,s,UIN,0=eco;1=normal;2=balance,,"' | nc -w 2 JOUW_EBUSD_HOST 8888 ;
+    echo 'define "w,hmu,HwcMode,Boiler laadmodus,,08,B51A,06023444,mode,m,UIN,0=eco;1=normal;2=balance,,"' | nc -w 2 JOUW_EBUSD_HOST 8888
+
+input_select:
+  vaillant_wp_boiler_laadmodus:
+    name: WP boiler laadmodus
+    icon: mdi:water-boiler
+    options:
+      - Eco
+      - Normaal
+      - Balans
+
+automation:
+  - id: vaillant_wp_laadmodus_definities_sturen
+    alias: "Vaillant WP – boiler-laadmodus: ebusd-definities sturen en uitlezen"
+    description: >-
+      DOEL: de boiler-laadmodus lees- en schrijfbaar houden via eBUS, ook na een
+      herstart van ebusd of HA.
+      HOE: als ebusd (opnieuw) start (MQTT ebusd/global/running = true) 60 s wachten
+      op de scan, dan de twee definities sturen (shell_command) en de waarde
+      opvragen (ebusd/hmu/HwcMode/get). Elk half uur nogmaals, zodat een wijziging
+      op het display van de binnenunit binnen 30 min in HA staat.
+      WAAROM: ebusd vergeet runtime-definities bij elke herstart.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_boiler_laadmodus.yaml).
+    mode: restart
+    triggers:
+      - trigger: mqtt
+        topic: "ebusd/global/running"
+        payload: "true"
+        id: ebusd_start
+      - trigger: time_pattern
+        minutes: "/30"
+        id: periodiek
+    actions:
+      - if:
+          - condition: trigger
+            id: ebusd_start
+        then:
+          - delay: {seconds: 60}
+      - action: shell_command.vaillant_wp_ebusd_definities_laadmodus
+        continue_on_error: true
+      - delay: {seconds: 2}
+      - action: mqtt.publish
+        data:
+          topic: "ebusd/hmu/HwcMode/get"
+          payload: ""
+
+  - id: vaillant_wp_laadmodus_synchroniseren
+    alias: "Vaillant WP – boiler-laadmodus: keuzelijst en WP synchroniseren"
+    description: >-
+      DOEL: de boiler-laadmodus op het dashboard zien en kiezen.
+      HOE: input_select.vaillant_wp_boiler_laadmodus <-> select.ebusd_hmu_hwcmode.
+      Andere keuze in de lijst -> via MQTT naar de WP (ebusd/hmu/HwcMode/set) en na
+      3 s teruglezen. Verandert de stand op de WP (ook met de hand op het display),
+      dan volgt de keuzelijst. Schrijft alleen als ze verschillen, dus geen lus.
+      Een toekomstige zon-automation hoeft alleen de keuzelijst om te zetten.
+      Onderdeel van de Vaillant WP-kit (packages/vaillant_wp_boiler_laadmodus.yaml).
+    mode: queued
+    max: 5
+    variables:
+      naar_wp: {Eco: eco, Normaal: normal, Balans: balance}
+      naar_keuze: {eco: Eco, normal: Normaal, balance: Balans}
+    triggers:
+      - trigger: state
+        entity_id: input_select.vaillant_wp_boiler_laadmodus
+        not_from: [unavailable, unknown]
+        id: keuze
+      - trigger: state
+        entity_id: select.ebusd_hmu_hwcmode
+        not_to: [unavailable, unknown]
+        id: wp
+      - trigger: homeassistant
+        event: start
+        id: wp
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: keuze
+              - condition: template
+                value_template: >
+                  {% set doel = naar_wp.get(states('input_select.vaillant_wp_boiler_laadmodus')) %}
+                  {{ doel is not none and doel != states('select.ebusd_hmu_hwcmode') }}
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "ebusd/hmu/HwcMode/set"
+                  payload: "{{ naar_wp[states('input_select.vaillant_wp_boiler_laadmodus')] }}"
+              - delay: {seconds: 3}
+              - action: mqtt.publish
+                data:
+                  topic: "ebusd/hmu/HwcMode/get"
+                  payload: ""
+              - action: logbook.log
+                data:
+                  name: Vaillant WP-kit
+                  message: "Boiler-laadmodus naar {{ states('input_select.vaillant_wp_boiler_laadmodus') }}"
+          - conditions:
+              - condition: trigger
+                id: wp
+              - condition: template
+                value_template: >
+                  {% set keuze = naar_keuze.get(states('select.ebusd_hmu_hwcmode')) %}
+                  {{ keuze is not none and keuze != states('input_select.vaillant_wp_boiler_laadmodus') }}
+            sequence:
+              - action: input_select.select_option
+                target: {entity_id: input_select.vaillant_wp_boiler_laadmodus}
+                data:
+                  option: "{{ naar_keuze[states('select.ebusd_hmu_hwcmode')] }}"

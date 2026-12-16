@@ -110,6 +110,17 @@ blueprint:
           default: 38
           selector:
             number: {min: 30, max: 55, step: 1, unit_of_measurement: "°C"}
+        base_setpoint_helper:
+          name: Basis-setpoint uit een helper (optioneel)
+          description: >-
+            Kies hier een input_number (bijv. input_number.vaillant_wp_basis_setpoint uit het
+            package vaillant_wp_basis_seizoen.yaml) als het basis-setpoint per seizoen verschilt.
+            Leeg = de vaste waarde hierboven.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
         boost_setpoint:
           name: Boost-setpoint (°C)
           default: 54
@@ -184,7 +195,9 @@ variables:
   boiler_setpoint: !input boiler_setpoint
   laadtijd: !input laadtijd_vandaag
   laatste_legionella: !input laatste_legionella
-  base: !input base_setpoint
+  base_vast: !input base_setpoint
+  base_helper: !input base_setpoint_helper
+  base: "{{ states(base_helper) | float(base_vast) if base_helper else base_vast }}"
   boost: !input boost_setpoint
   hyst: !input hysterese
   gebruikt: !input gebruikt_grens
